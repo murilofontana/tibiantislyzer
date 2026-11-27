@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+config.json
+custom_prices.json
+screenshots/
+hunts/
