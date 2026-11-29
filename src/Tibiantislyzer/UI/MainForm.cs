@@ -64,6 +64,9 @@ public sealed class MainForm : Form
     private Label _lblCalibMagicSkill = null!;
     private Label _lblCalibBattleList = null!;
 
+    // Timers tab controls (presetId -> live status label)
+    private readonly Dictionary<string, Label> _timerStatusLabels = new(StringComparer.OrdinalIgnoreCase);
+
     private bool _isCalibrating;
     private bool _lastGameFocused;
     private long _lastRenderedSessionVersion = -1;
@@ -189,15 +192,17 @@ public sealed class MainForm : Form
 
         var tabHunt = new TabPage("Hunt Analyser") { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary, Padding = new Padding(10) };
         var tabTrain = new TabPage("Treino") { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary, Padding = new Padding(10) };
+        var tabTimers = new TabPage("Timers (Luz / Anéis)") { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary, Padding = new Padding(10) };
         var tabWiki = new TabPage("Wiki & Calculadoras 7.4") { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary, Padding = new Padding(10) };
         var tabConfig = new TabPage("Calibração & Alertas") { BackColor = Theme.BgDark, ForeColor = Theme.TextPrimary, Padding = new Padding(10) };
 
         BuildHuntTab(tabHunt);
         BuildTrainingTab(tabTrain);
+        BuildTimersTab(tabTimers);
         BuildWikiTab(tabWiki);
         BuildConfigTab(tabConfig);
 
-        tabs.TabPages.AddRange([tabHunt, tabTrain, tabWiki, tabConfig]);
+        tabs.TabPages.AddRange([tabHunt, tabTrain, tabTimers, tabWiki, tabConfig]);
 
         Controls.Add(tabs);
         Controls.Add(topBar);
@@ -418,6 +423,170 @@ public sealed class MainForm : Form
 
         page.Controls.Add(bottom);
         page.Controls.Add(cards);
+        page.Controls.Add(toolbar);
+    }
+
+    private void BuildTimersTab(TabPage page)
+    {
+        var cfg = _configService.Config;
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 42,
+            BackColor = Theme.BgDark,
+            Padding = new Padding(0, 4, 0, 4)
+        };
+
+        var btnStopAll = new Button { Text = "⏹ Parar Todos", Size = new Size(115, 30) };
+        Theme.StyleButton(btnStopAll, Color.FromArgb(140, 46, 46));
+        btnStopAll.Click += (_, _) =>
+        {
+            _engine.Timers.StopAll();
+            RefreshHuntStats();
+        };
+
+        var btnTestTimer = new Button { Text = "⚡ Testar Alerta (12s)", Size = new Size(150, 30) };
+        Theme.StyleButton(btnTestTimer, Color.FromArgb(80, 62, 130));
+        btnTestTimer.Click += (_, _) =>
+        {
+            _engine.Timers.StartOrRestart("utevo_gran_lux", TimeSpan.FromSeconds(12));
+            RefreshHuntStats();
+        };
+
+        var chkTimerAlert = new CheckBox { Text = "Alertas de Timer", Checked = cfg.TimerAlertsEnabled, AutoSize = true, ForeColor = Theme.TextPrimary, Padding = new Padding(10, 6, 0, 0) };
+        chkTimerAlert.CheckedChanged += (_, _) => { cfg.TimerAlertsEnabled = chkTimerAlert.Checked; _configService.Save(); };
+
+        var chkTimerPopup = new CheckBox { Text = "Popup", Checked = cfg.TimerPopupEnabled, AutoSize = true, ForeColor = Theme.TextPrimary, Padding = new Padding(6, 6, 0, 0) };
+        chkTimerPopup.CheckedChanged += (_, _) => { cfg.TimerPopupEnabled = chkTimerPopup.Checked; _configService.Save(); };
+
+        var chkAutoSpells = new CheckBox { Text = "Auto-detectar magias no Chat", Checked = cfg.AutoDetectSpellsInChat, AutoSize = true, ForeColor = Theme.LootGreen, Padding = new Padding(6, 6, 0, 0) };
+        chkAutoSpells.CheckedChanged += (_, _) => { cfg.AutoDetectSpellsInChat = chkAutoSpells.Checked; _configService.Save(); };
+
+        var lblWarn = new Label { Text = "Avisar (s):", AutoSize = true, ForeColor = Theme.TextMuted, Padding = new Padding(8, 8, 2, 0) };
+        var numWarn = new NumericUpDown { Minimum = 5, Maximum = 180, Value = Math.Clamp(cfg.TimerWarnSeconds, 5, 180), Width = 58, Margin = new Padding(0, 5, 0, 0) };
+        numWarn.ValueChanged += (_, _) => { cfg.TimerWarnSeconds = (int)numWarn.Value; _configService.Save(); };
+
+        toolbar.Controls.AddRange([btnStopAll, btnTestTimer, chkTimerAlert, chkTimerPopup, chkAutoSpells, lblWarn, numWarn]);
+
+        var infoBanner = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 36,
+            ForeColor = Theme.TextMuted,
+            Font = Theme.FontSmall,
+            Text = "100% passivo: os timers iniciam automaticamente quando você solta a magia no Default Chat, ao dar Look num anel equipado, clicando em ▶ abaixo ou escutando a hotkey (F1–F12) que VOCÊ aperta no Tibiantis (nada é enviado ao jogo)."
+        };
+
+        var scroll = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = Theme.BgPanel,
+            Padding = new Padding(10)
+        };
+
+        string[] hotkeyChoices = ["Nenhum", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
+
+        foreach (var group in TimerTracker.Presets.GroupBy(p => p.Category))
+        {
+            scroll.Controls.Add(new Label
+            {
+                Text = group.Key.ToUpperInvariant(),
+                ForeColor = Theme.Gold,
+                Font = Theme.FontBold,
+                AutoSize = true,
+                Padding = new Padding(0, 8, 0, 4)
+            });
+
+            foreach (var preset in group)
+            {
+                var row = new Panel
+                {
+                    Width = 860,
+                    Height = 34,
+                    BackColor = Theme.BgCard,
+                    Margin = new Padding(0, 2, 0, 2),
+                    Padding = new Padding(8, 4, 8, 4)
+                };
+
+                string durStr = preset.DurationSeconds >= 60
+                    ? $"{preset.DurationSeconds / 60}m {(preset.DurationSeconds % 60):00}s"
+                    : $"{preset.DurationSeconds}s";
+
+                var lblName = new Label
+                {
+                    Text = $"{preset.Label} ({durStr})",
+                    ForeColor = Theme.TextPrimary,
+                    Font = Theme.FontBold,
+                    AutoSize = false,
+                    Size = new Size(255, 24),
+                    Location = new Point(8, 7)
+                };
+
+                var lblStatus = new Label
+                {
+                    Text = "Inativo",
+                    ForeColor = Theme.TextMuted,
+                    Font = Theme.FontBold,
+                    AutoSize = false,
+                    Size = new Size(130, 24),
+                    Location = new Point(270, 7)
+                };
+                _timerStatusLabels[preset.Id] = lblStatus;
+
+                var btnStart = new Button { Text = "▶ Iniciar", Size = new Size(82, 26), Location = new Point(410, 4) };
+                Theme.StyleButton(btnStart, Color.FromArgb(35, 115, 76));
+                btnStart.Font = Theme.FontSmall;
+                string pid = preset.Id;
+                btnStart.Click += (_, _) =>
+                {
+                    _engine.Timers.StartOrRestart(pid);
+                    RefreshHuntStats();
+                };
+
+                var btnStop = new Button { Text = "⏹ Parar", Size = new Size(74, 26), Location = new Point(498, 4) };
+                Theme.StyleButton(btnStop);
+                btnStop.Font = Theme.FontSmall;
+                btnStop.Click += (_, _) =>
+                {
+                    _engine.Timers.Stop(pid);
+                    RefreshHuntStats();
+                };
+
+                var lblHk = new Label
+                {
+                    Text = "Escutar tecla:",
+                    ForeColor = Theme.TextMuted,
+                    Font = Theme.FontSmall,
+                    AutoSize = true,
+                    Location = new Point(595, 9)
+                };
+
+                var cmbHk = new ComboBox
+                {
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    Width = 90,
+                    Location = new Point(682, 5)
+                };
+                cmbHk.Items.AddRange(hotkeyChoices);
+                cfg.TimerHotkeys.TryGetValue(pid, out var currentKey);
+                int idx = cmbHk.FindStringExact(string.IsNullOrWhiteSpace(currentKey) ? "Nenhum" : currentKey);
+                cmbHk.SelectedIndex = idx >= 0 ? idx : 0;
+                cmbHk.SelectedIndexChanged += (_, _) =>
+                {
+                    _engine.SetTimerHotkey(pid, cmbHk.SelectedItem?.ToString());
+                };
+
+                row.Controls.AddRange([lblName, lblStatus, btnStart, btnStop, lblHk, cmbHk]);
+                scroll.Controls.Add(row);
+            }
+        }
+
+        page.Controls.Add(scroll);
+        page.Controls.Add(infoBanner);
         page.Controls.Add(toolbar);
     }
 
@@ -1365,19 +1534,30 @@ public sealed class MainForm : Form
             adv.Summary,
             "Parabéns! (Screenshot automática se ativada)",
             Theme.LootGreen, 6500));
+
+        _engine.TimerAlertTriggered += alert => SafeUiInvoke(() => PopupNotificationForm.ShowPopup(
+            alert.IsExpired ? "Timer Expirado!" : "Timer Acabando!",
+            alert.Label,
+            alert.IsExpired
+                ? "Acabou agora — hora de renovar no Tibiantis!"
+                : $"Restam {(int)Math.Ceiling(alert.Remaining.TotalSeconds)}s para acabar",
+            alert.IsExpired ? Theme.HpRed : Theme.Gold,
+            4500));
     }
 
     private void RefreshHuntStats()
     {
         var snap = _engine.Session.GetSnapshot();
         var trainSnap = _engine.Training.GetSnapshot(_configService.Config);
+        var activeTimers = _engine.Timers.GetActiveSnapshots(_configService.Config.TimerWarnSeconds);
 
         _btnStartPause.Text = snap.IsRunning ? "⏸ Pausar Hunt" : snap.IsPausedByUser ? "▶ Retomar Hunt" : "▶ Iniciar Hunt";
         _lblTimer.Text = $"{(int)snap.Elapsed.TotalHours:00}:{snap.Elapsed.Minutes:00}:{snap.Elapsed.Seconds:00}";
         _lblExpHour.Text = $"{Math.Round(snap.ExpPerHour):N0} XP/h";
-        _overlay.UpdateSession(snap, trainSnap);
+        _overlay.UpdateSession(snap, trainSnap, activeTimers);
 
         RefreshTrainingUi(trainSnap);
+        RefreshTimersUi(activeTimers);
 
         // Only rebuild Hunt tables & log feed when session data actually changed
         if (snap.Version == _lastRenderedSessionVersion)
@@ -1427,6 +1607,32 @@ public sealed class MainForm : Form
         foreach (var entry in snap.RecentLogs)
             _lbRecentLogs.Items.Add($"[{entry.Timestamp:HH:mm:ss}] {entry.Text}");
         _lbRecentLogs.EndUpdate();
+    }
+
+    private void RefreshTimersUi(IReadOnlyList<ActiveTimerSnapshot> activeTimers)
+    {
+        var byId = activeTimers.ToDictionary(t => t.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, lbl) in _timerStatusLabels)
+        {
+            if (byId.TryGetValue(id, out var t))
+            {
+                if (t.IsExpired)
+                {
+                    lbl.Text = "RENOVAR!";
+                    lbl.ForeColor = Theme.Danger;
+                }
+                else
+                {
+                    lbl.Text = $"{(int)t.Remaining.TotalMinutes:00}:{t.Remaining.Seconds:00}";
+                    lbl.ForeColor = t.IsWarning ? Theme.Gold : Theme.LootGreen;
+                }
+            }
+            else
+            {
+                lbl.Text = "Inativo";
+                lbl.ForeColor = Theme.TextMuted;
+            }
+        }
     }
 
     private void RefreshTrainingUi(TrainingSnapshot t)

@@ -16,6 +16,10 @@ Companion app **100% passivo** inspirado no [Tibialyzer](https://github.com/Myth
   - **Scanner automático de *Look* (`You see...`)**: detecta o texto verde `#00F000` no centro da tela (inclusive runas no formato 7.4 `"adura vita"-spell`), abre popup de **Price Check** com NPC comprador/peso e opcionalmente soma direto no Loot.
   - **Contador automático da Backpack de Gold**: escaneia os slots 32×32 da sua Backpack de Gold aberta e soma os GPs automaticamente.
   - **Barra de Loot Rápido** de 1 clique adaptada aos monstros que você está caçando + exportação da hunt em JSON.
+- **Timers passivos de Luz, Magias e Anéis (7.4)**:
+  - Contagem regressiva no overlay para `utevo lux`, `utevo gran lux`, `utevo vis lux`, `Tocha`, `utamo vita`, `utana vid`, `utani hur`, `utani gran hur`, `Life Ring`, `Ring of Healing`, `Time Ring`, `Stealth Ring`, `Energy Ring` e `Skill Ring`.
+  - Inicia/sincroniza automaticamente ao detectar a magia no *Default Chat*, ao dar *Look* em um anel equipado (`"has X minutes left"`), por clique na aba **Timers** ou escutando passivamente sua hotkey `F1`–`F12` no Tibiantis (sem enviar nenhum input).
+  - Alerta visual (dourado nos últimos segundos, vermelho `RENOVAR!` ao acabar), sonoro e popup não-intrusivo.
 - **Popups & Auto-Screenshot**: notificações não-intrusivas (`WS_EX_NOACTIVATE`) para Rare Loot, Price Check e Level Up, com som e auto-screenshot em `screenshots/`.
 - **Wiki & Calculadoras 7.4**: busca de criaturas e itens autênticos 7.4 (Sam, Blue/Green Djinn, etc.), preços customizados em `custom_prices.json` e calculadoras de Level, Magic Level e Skills.
 

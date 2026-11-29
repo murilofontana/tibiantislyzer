@@ -9,10 +9,10 @@ namespace Tibiantislyzer.UI;
 
 /// <summary>
 /// Full Tibialyzer-style always-on-top floating HUD overlay with two modes:
-/// 1) Hunt Mode: HP/MP, Level XP bar + ETA, XP/h, Loot/Supplies/Balance + gp/h, Monsters Killed, Top Loots
+/// 1) Hunt Mode: HP/MP (+ spell ready + food cue), Level XP bar + ETA, XP/h, Loot/Supplies/Balance + gp/h, Monsters Killed, Top Loots
 /// 2) Training Mode: HP/MP (+ spell ready), Skill progress bars (Attack / Shielding / ML) with % remaining, real %/h, ETA,
 ///    plus Battle List Target, Food Regen, and Anti-Idle badges.
-/// Auto-hides when Tibiantis is not focused (configurable).
+/// Both modes also render active passive Light / Spell / Ring countdown timers with warning & expiry cues.
 /// </summary>
 public sealed class HudOverlayForm : Form
 {
@@ -22,6 +22,7 @@ public sealed class HudOverlayForm : Form
     private VitalsSnapshot _vitals = new(false, false, false, null, null, null, null, null);
     private HuntSnapshot? _huntSnap;
     private TrainingSnapshot? _trainSnap;
+    private IReadOnlyList<ActiveTimerSnapshot> _timers = Array.Empty<ActiveTimerSnapshot>();
 
     private bool _dragging;
     private Point _dragStart;
@@ -141,11 +142,12 @@ public sealed class HudOverlayForm : Form
         Invalidate();
     }
 
-    public void UpdateSession(HuntSnapshot huntSnap, TrainingSnapshot trainSnap)
+    public void UpdateSession(HuntSnapshot huntSnap, TrainingSnapshot trainSnap, IReadOnlyList<ActiveTimerSnapshot> activeTimers)
     {
         if (IsDisposed) return;
         _huntSnap = huntSnap;
         _trainSnap = trainSnap;
+        _timers = activeTimers;
         UpdateOverlaySize();
         Invalidate();
     }
@@ -175,6 +177,10 @@ public sealed class HudOverlayForm : Form
             int lootRows = Math.Clamp(_huntSnap?.LootedItems.Count ?? 0, 1, 4);
             h = 204 + 20 + killRows * 16 + 10 + 20 + lootRows * 16 + 10;
         }
+
+        int timerCount = Math.Min(4, _timers.Count);
+        if (timerCount > 0)
+            h += 24 + timerCount * 19;
 
         if (Width != w || Height != h)
             Size = new Size(w, h);
@@ -209,16 +215,57 @@ public sealed class HudOverlayForm : Form
         g.FillRectangle(panelBrush, 1, 1, Width - 2, 23);
         g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
 
-        if (IsTrainingMode)
-        {
-            PaintTrainingMode(g, borderPen, goldBrush, whiteBrush, mutedBrush, greenBrush, redBrush);
-            return;
-        }
+        int yAfterMain = IsTrainingMode
+            ? PaintTrainingMode(g, borderPen, goldBrush, whiteBrush, mutedBrush, greenBrush, redBrush)
+            : PaintHuntMode(g, borderPen, goldBrush, whiteBrush, mutedBrush, greenBrush, redBrush);
 
-        PaintHuntMode(g, borderPen, goldBrush, whiteBrush, mutedBrush, greenBrush, redBrush);
+        if (_timers.Count > 0)
+            PaintActiveTimers(g, yAfterMain, borderPen, goldBrush);
     }
 
-    private void PaintTrainingMode(
+    private void PaintActiveTimers(Graphics g, int y, Pen borderPen, Brush goldBrush)
+    {
+        g.DrawLine(borderPen, 8, y, Width - 8, y);
+        y += 5;
+
+        g.DrawString("TIMERS (LUZ / MAGIAS / ANÉIS)", Theme.FontSmall, goldBrush, 8, y);
+        y += 16;
+
+        int barW = Width - 16;
+        foreach (var t in _timers.Take(4))
+        {
+            Color fill;
+            Color back;
+            if (t.IsExpired)
+            {
+                fill = Theme.HpRed;
+                back = Theme.HpBack;
+            }
+            else if (t.IsWarning)
+            {
+                fill = Color.FromArgb(208, 130, 24);
+                back = Color.FromArgb(62, 42, 16);
+            }
+            else
+            {
+                (fill, back) = t.Category switch
+                {
+                    "Luz" => (Color.FromArgb(182, 140, 34), Color.FromArgb(50, 40, 18)),
+                    "Magia" => (Color.FromArgb(116, 86, 224), Color.FromArgb(36, 28, 66)),
+                    _ => (Color.FromArgb(38, 152, 128), Color.FromArgb(18, 48, 44))
+                };
+            }
+
+            string timeStr = t.IsExpired
+                ? "RENOVAR!"
+                : $"{(int)t.Remaining.TotalMinutes:00}:{t.Remaining.Seconds:00}";
+            string text = $"{t.Label}  •  {timeStr}";
+            DrawBar(g, 8, y, barW, 16, t.IsExpired ? 100 : t.PercentRemaining, fill, back, text);
+            y += 19;
+        }
+    }
+
+    private int PaintTrainingMode(
         Graphics g, Pen borderPen, Brush goldBrush, Brush whiteBrush, Brush mutedBrush, Brush greenBrush, Brush redBrush)
     {
         var t = _trainSnap;
@@ -235,12 +282,10 @@ public sealed class HudOverlayForm : Form
         int y = 28;
         int barW = Width - 16;
 
-        // HP Bar
         DrawBar(g, 8, y, barW, 19, _vitals.HpPercent, Theme.HpRed, Theme.HpBack,
             FormatBarLabel("HP", _vitals.HpNumber, _vitals.HpPercent));
         y += 23;
 
-        // Mana Bar (+ spell ready cue)
         string mpLabel = FormatBarLabel("MP", _vitals.ManaNumber, _vitals.ManaPercent);
         if (t is { ManaReadyForSpell: true })
             mpLabel += $" • {t.ManaSpellText}!";
@@ -284,16 +329,9 @@ public sealed class HudOverlayForm : Form
                     DrawRight(g, rightMeta, Theme.FontSmall, greenBrush, Width - 8, y + 1);
                 y += 17;
 
-                string barText;
-                if (sk.CurrentPercent.HasValue)
-                {
-                    double rem = Math.Max(0, 100.0 - sk.CurrentPercent.Value);
-                    barText = $"{sk.CurrentPercent.Value:0.#}%  (falta {rem:0.#}%)";
-                }
-                else
-                {
-                    barText = "Abra a janela Skills";
-                }
+                string barText = sk.CurrentPercent.HasValue
+                    ? $"{sk.CurrentPercent.Value:0.#}%  (falta {Math.Max(0, 100.0 - sk.CurrentPercent.Value):0.#}%)"
+                    : "Abra a janela Skills";
                 DrawBar(g, 8, y, barW, 17, sk.CurrentPercent, fill, back, barText);
                 y += 19;
 
@@ -313,7 +351,6 @@ public sealed class HudOverlayForm : Form
             }
         }
 
-        // Training safety footer: Target | Food | Anti-Idle
         g.DrawLine(borderPen, 8, y, Width - 8, y);
         y += 6;
 
@@ -334,16 +371,19 @@ public sealed class HudOverlayForm : Form
         var foodSz = g.MeasureString(foodTxt, Theme.FontSmall);
         g.DrawString(foodTxt, Theme.FontSmall, foodBrush, (Width - foodSz.Width) / 2f, y);
         DrawRight(g, idleTxt, Theme.FontSmall, idleBrush, Width - 8, y);
+        return y + 19;
     }
 
-    private void PaintHuntMode(
+    private int PaintHuntMode(
         Graphics g, Pen borderPen, Brush goldBrush, Brush whiteBrush, Brush mutedBrush, Brush greenBrush, Brush redBrush)
     {
         var snap = _huntSnap;
+        var t = _trainSnap;
         string timerText = snap is null ? "00:00:00"
             : $"{(int)snap.Elapsed.TotalHours:00}:{snap.Elapsed.Minutes:00}:{snap.Elapsed.Seconds:00}";
 
-        g.DrawString("TIBIANTISLYZER • HUNT", Theme.FontSmall, goldBrush, 8, 5);
+        string headerLeft = t is { NeedsFood: true } ? "TIBIANTISLYZER • COMER!" : "TIBIANTISLYZER • HUNT";
+        g.DrawString(headerLeft, Theme.FontSmall, goldBrush, 8, 5);
         string status = !_vitals.WindowFound ? "Sem janela"
             : _vitals.WindowMinimized ? "Minimizado"
             : snap is { IsPausedByUser: true } ? $"{timerText} [PAUSA]"
@@ -357,8 +397,12 @@ public sealed class HudOverlayForm : Form
             FormatBarLabel("HP", _vitals.HpNumber, _vitals.HpPercent));
         y += 23;
 
-        DrawBar(g, 8, y, barW, 19, _vitals.ManaPercent, Theme.ManaBlue, Theme.ManaBack,
-            FormatBarLabel("MP", _vitals.ManaNumber, _vitals.ManaPercent));
+        string mpLabel = FormatBarLabel("MP", _vitals.ManaNumber, _vitals.ManaPercent);
+        if (t is { ManaReadyForSpell: true })
+            mpLabel += $" • {t.ManaSpellText}!";
+        DrawBar(g, 8, y, barW, 19, _vitals.ManaPercent,
+            t is { ManaReadyForSpell: true } ? Color.FromArgb(42, 160, 235) : Theme.ManaBlue,
+            Theme.ManaBack, mpLabel);
         y += 23;
 
         ComputeLevelProgress(_vitals.CurrentExp, snap?.ExpPerHour ?? 0,
@@ -391,7 +435,7 @@ public sealed class HudOverlayForm : Form
             g.DrawString($"Loot: {FormatCompact(lootGp)} gp", Theme.FontSmall, greenBrush, 8, y + 1);
             var balBrush = balGp >= 0 ? greenBrush : redBrush;
             DrawRight(g, $"{(balGp >= 0 ? "+" : "")}{FormatCompact(balGp)} gp", Theme.FontBold, balBrush, Width - 8, y);
-            return;
+            return y + 20;
         }
 
         g.DrawString("XP/h:", Theme.FontSmall, mutedBrush, 8, y + 1);
@@ -448,6 +492,7 @@ public sealed class HudOverlayForm : Form
         if (loots is null || loots.Count == 0)
         {
             g.DrawString("Dê Look num item ou calibre a Gold BP", Theme.FontSmall, mutedBrush, 10, y);
+            y += 16;
         }
         else
         {
@@ -462,6 +507,8 @@ public sealed class HudOverlayForm : Form
                 y += 16;
             }
         }
+
+        return y + 4;
     }
 
     private static string FormatEta(TimeSpan ts, bool isMeasured)

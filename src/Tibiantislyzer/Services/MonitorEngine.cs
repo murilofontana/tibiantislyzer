@@ -35,9 +35,17 @@ public sealed class MonitorEngine : IDisposable
         0x61, 0x62, 0x63, 0x64, 0x66, 0x67, 0x68, 0x69
     ];
 
+    private static readonly Dictionary<string, int> HotkeyVirtualKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["F1"] = 0x70, ["F2"] = 0x71, ["F3"] = 0x72, ["F4"] = 0x73,
+        ["F5"] = 0x74, ["F6"] = 0x75, ["F7"] = 0x76, ["F8"] = 0x77,
+        ["F9"] = 0x78, ["F10"] = 0x79, ["F11"] = 0x7A, ["F12"] = 0x7B,
+    };
+
     private readonly object _windowSync = new();
     private readonly object _expSync = new();
     private readonly object _goldSync = new();
+    private readonly object _hotkeySync = new();
     private readonly ConfigService _configService;
     private readonly Tibia74Database _db;
     private readonly ServerLogParser _parser;
@@ -74,6 +82,7 @@ public sealed class MonitorEngine : IDisposable
 
     public HuntSession Session { get; } = new();
     public TrainingSession Training { get; } = new();
+    public TimerTracker Timers { get; } = new();
     public bool OcrAvailable => _ocr.IsAvailable;
 
     public IntPtr AttachedWindowHandle
@@ -90,6 +99,7 @@ public sealed class MonitorEngine : IDisposable
     public event Action<RareLootNotification>? RareLootDetected;
     public event Action<LookPriceNotification>? ItemLookedUp;
     public event Action<AdvancementEvent>? AdvancementDetected;
+    public event Action<TimerAlertEvent>? TimerAlertTriggered;
     public event Action<string>? StatusMessage;
 
     public MonitorEngine(ConfigService configService, Tibia74Database db, string baseDir)
@@ -209,6 +219,12 @@ public sealed class MonitorEngine : IDisposable
                     if (PollMovementKeyPressed() && gameFocused)
                         Training.RecordMovement();
 
+                    // Passive hotkey listener: detect user pressing their own F1-F12 spell hotkey while Tibiantis is focused
+                    PollPassiveTimerHotkeys(cfg, gameFocused);
+
+                    // Tick active light/spell/ring countdown timers and trigger warning/expiry alerts
+                    TickTimersAndNotify(cfg);
+
                     if (win is null || !win.Exists)
                     {
                         VitalsUpdated?.Invoke(new VitalsSnapshot(false, false, false, null, null, null, null, GetLastExpSnapshot()));
@@ -303,6 +319,72 @@ public sealed class MonitorEngine : IDisposable
         return pressed;
     }
 
+    public void SetTimerHotkey(string presetId, string? keyName)
+    {
+        lock (_hotkeySync)
+        {
+            if (string.IsNullOrWhiteSpace(keyName) || keyName.Equals("Nenhum", StringComparison.OrdinalIgnoreCase))
+                _configService.Config.TimerHotkeys.Remove(presetId);
+            else
+                _configService.Config.TimerHotkeys[presetId] = keyName.Trim();
+            _configService.Save();
+        }
+    }
+
+    private void PollPassiveTimerHotkeys(AppConfig cfg, bool gameFocused)
+    {
+        KeyValuePair<string, string>[] snapshot;
+        lock (_hotkeySync)
+        {
+            if (cfg.TimerHotkeys is null || cfg.TimerHotkeys.Count == 0)
+                return;
+            snapshot = cfg.TimerHotkeys.ToArray();
+        }
+
+        // Always drain GetAsyncKeyState bit for bound F-keys so presses outside Tibiantis don't queue up
+        foreach (var (presetId, keyName) in snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(keyName) || !HotkeyVirtualKeys.TryGetValue(keyName.Trim(), out int vk))
+                continue;
+
+            bool newlyPressed = (NativeWin32.GetAsyncKeyState(vk) & 0x0001) != 0;
+            if (newlyPressed && gameFocused)
+            {
+                Timers.StartOrRestart(presetId);
+            }
+        }
+    }
+
+    private void TickTimersAndNotify(AppConfig cfg)
+    {
+        var alerts = Timers.TickAndCollectAlerts(cfg.TimerWarnSeconds);
+        if (alerts.Count == 0 || !cfg.TimerAlertsEnabled)
+            return;
+
+        foreach (var alert in alerts)
+        {
+            if (cfg.TimerPopupEnabled)
+                TimerAlertTriggered?.Invoke(alert);
+
+            if (cfg.SoundEnabled)
+            {
+                bool expired = alert.IsExpired;
+                _ = Task.Run(() =>
+                {
+                    if (expired)
+                    {
+                        NativeWin32.Beep(980, 110);
+                        NativeWin32.Beep(740, 140);
+                    }
+                    else
+                    {
+                        NativeWin32.Beep(780, 100);
+                    }
+                });
+            }
+        }
+    }
+
     private void UpdateTrainingMonitors(
         CapturedFrame frame, AppConfig cfg, DateTime now,
         double? hpPct, int? hpNum, double? manaPct, int? manaNum)
@@ -362,8 +444,17 @@ public sealed class MonitorEngine : IDisposable
 
         Training.UpdateReadings(primLvl, primPct, shldLvl, shldPct, magicLvl, magicPct, hasTarget, needsFood, manaReady);
 
-        // Training-mode audio alerts
-        if (!cfg.SoundEnabled || !cfg.OverlayMode.Equals("training", StringComparison.OrdinalIgnoreCase))
+        // Audio alerts
+        if (!cfg.SoundEnabled)
+            return;
+
+        if (needsFood && (now - _lastFoodBeep).TotalSeconds >= 30)
+        {
+            _lastFoodBeep = now;
+            _ = Task.Run(() => NativeWin32.Beep(540, 160));
+        }
+
+        if (!cfg.OverlayMode.Equals("training", StringComparison.OrdinalIgnoreCase))
             return;
 
         if (cfg.TargetLostAlertEnabled && targetLostConfirmed && (now - _lastTargetBeep).TotalSeconds >= 15)
@@ -374,12 +465,6 @@ public sealed class MonitorEngine : IDisposable
                 NativeWin32.Beep(920, 120);
                 NativeWin32.Beep(620, 160);
             });
-        }
-
-        if (needsFood && (now - _lastFoodBeep).TotalSeconds >= 30)
-        {
-            _lastFoodBeep = now;
-            _ = Task.Run(() => NativeWin32.Beep(540, 160));
         }
 
         var trainSnap = Training.GetSnapshot(cfg);
@@ -642,8 +727,33 @@ public sealed class MonitorEngine : IDisposable
                 break;
 
             case SupplyUsedEvent s:
-                Session.RecordSupplyUse(s.SupplyName, s.CostGp, isManualOrSim);
+                Session.RecordSupplyUse(s.SupplyName, s.CostGp, isManualOrSim: isManualOrSim);
                 SessionUpdated?.Invoke();
+                break;
+
+            case SpellCastEvent spell:
+                if (cfg.AutoDetectSpellsInChat)
+                {
+                    var preset = TimerTracker.FindPresetBySpellWords(spell.SpellWords);
+                    if (preset is not null)
+                        Timers.StartOrRestart(preset.Id);
+                }
+                break;
+
+            case RingLookDurationEvent ring:
+                var ringPreset = TimerTracker.FindPresetByRingName(ring.RingName);
+                if (ringPreset is not null)
+                    Timers.StartOrRestart(ringPreset.Id, ring.Remaining);
+                if (cfg.LookPricePopupEnabled)
+                {
+                    var itemInfo = _db.FindItem(ring.RingName);
+                    if (itemInfo is not null)
+                    {
+                        ItemLookedUp?.Invoke(new LookPriceNotification(
+                            itemInfo.Name, 1, _db.GetItemPrice(itemInfo.Name),
+                            $"{itemInfo.NpcBuyer} • Timer {(int)ring.Remaining.TotalMinutes}m", itemInfo.WeightOz, false));
+                    }
+                }
                 break;
         }
     }

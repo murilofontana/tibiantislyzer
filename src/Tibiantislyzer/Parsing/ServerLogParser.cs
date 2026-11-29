@@ -10,6 +10,8 @@ public sealed record LookItemEvent(string RawLine, string ItemName, int Quantity
 public sealed record AdvancementEvent(string RawLine, string Kind, int? NewValue, string Summary) : ParsedLogEvent(RawLine);
 public sealed record DamageTakenEvent(string RawLine, int Damage, string? Source) : ParsedLogEvent(RawLine);
 public sealed record SupplyUsedEvent(string RawLine, string SupplyName, int CostGp) : ParsedLogEvent(RawLine);
+public sealed record SpellCastEvent(string RawLine, string SpellWords) : ParsedLogEvent(RawLine);
+public sealed record RingLookDurationEvent(string RawLine, string RingName, TimeSpan Remaining) : ParsedLogEvent(RawLine);
 
 /// <summary>
 /// Parses Tibia 7.4 / Tibiantis Server Log lines with tolerance for minor OCR artifacts.
@@ -46,6 +48,14 @@ public sealed class ServerLogParser
 
     private static readonly Regex RuneLookRegex = new(
         @"You\s+see\s+a\s+spell\s+rune\b[^""']*?[""']([a-zA-Z\s]+?)[""']-spell(?:\s*\((\d+)x\))?",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex RingDurationRegex = new(
+        @"You\s+see\s+(?:an?\s+)?([a-zA-Z\s]+?ring(?:\s+of\s+healing)?)\b.*?(?:has\s+(\d+)\s+minutes?\s+left|is\s+brand-new)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SpellCastRegex = new(
+        @"\b(utevo\s+vis\s+lux|utevo\s+gran\s+lux|utevo\s+lux|utamo\s+vita|utana\s+vid|utani\s+gran\s+hur|utani\s+hur)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex LookRegex = new(
@@ -149,6 +159,20 @@ public sealed class ServerLogParser
             }
         }
 
+        var ringDurMatch = RingDurationRegex.Match(clean);
+        if (ringDurMatch.Success)
+        {
+            string ringName = Tibia74Database.NormalizeItemName(ringDurMatch.Groups[1].Value);
+            var preset = Models.TimerTracker.FindPresetByRingName(ringName);
+            if (preset is not null)
+            {
+                TimeSpan rem = ringDurMatch.Groups[2].Success && int.TryParse(ringDurMatch.Groups[2].Value, out int mins) && mins > 0
+                    ? TimeSpan.FromMinutes(mins)
+                    : TimeSpan.FromSeconds(preset.DurationSeconds);
+                return new RingLookDurationEvent(clean, ringName, rem);
+            }
+        }
+
         var lookMatch = LookRegex.Match(clean);
         if (lookMatch.Success)
         {
@@ -163,6 +187,13 @@ public sealed class ServerLogParser
                 int price = _db.GetItemPrice(known.Name);
                 return new LookItemEvent(clean, known.Name, qty, price, known.NpcBuyer, known.WeightOz, true);
             }
+        }
+
+        var spellMatch = SpellCastRegex.Match(clean);
+        if (spellMatch.Success)
+        {
+            string normalized = Regex.Replace(spellMatch.Groups[1].Value.Trim().ToLowerInvariant(), @"\s+", " ");
+            return new SpellCastEvent(clean, normalized);
         }
 
         return null;

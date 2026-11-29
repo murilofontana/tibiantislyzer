@@ -77,6 +77,14 @@ public sealed class AppConfig
     public bool ScreenshotOnLevelUp { get; set; } = true;
     public bool ScreenshotOnRareLoot { get; set; } = true;
 
+    // Passive Light / Spell / Ring Timers
+    public bool TimerAlertsEnabled { get; set; } = true;
+    public bool TimerPopupEnabled { get; set; } = true;
+    public bool AutoDetectSpellsInChat { get; set; } = true;
+    public int TimerWarnSeconds { get; set; } = 30;
+    /// <summary>Optional passive hotkey bindings: presetId -> key name (e.g. "utevo_gran_lux" -> "F5"). Only listens when Tibiantis is focused.</summary>
+    public Dictionary<string, string> TimerHotkeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     // Overlay HUD
     public bool OverlayEnabled { get; set; } = true;
     /// <summary>When true, overlay automatically hides whenever Tibiantis (or Tibiantislyzer) is not focused.</summary>
