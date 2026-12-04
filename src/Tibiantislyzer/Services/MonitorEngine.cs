@@ -62,8 +62,13 @@ public sealed class MonitorEngine : IDisposable
     private int _candidateExpHits;
 
     private int? _lastGoldTotal;
+    private int? _lastPlatCount;
     private int? _candidateGold;
     private int _candidateGoldHits;
+
+    public int? CurrentBackpackGoldGp => Volatile.Read(ref _lastObservedGoldGpBoxed)?.Value;
+    private sealed record IntBox(int Value);
+    private IntBox? _lastObservedGoldGpBoxed;
 
     // Training safety trackers
     private DateTime _lastRegenUtc = DateTime.UtcNow;
@@ -92,6 +97,22 @@ public sealed class MonitorEngine : IDisposable
             lock (_windowSync)
                 return _window is { Exists: true } ? _window.Handle : IntPtr.Zero;
         }
+    }
+
+    public bool IsForegroundWindowGame(IntPtr fgHwnd)
+    {
+        if (fgHwnd == IntPtr.Zero)
+            return false;
+
+        TibiaWindow? win;
+        lock (_windowSync)
+            win = _window;
+
+        if (win is { Exists: true } && win.IsForegroundOrSameProcess(fgHwnd))
+            return true;
+
+        var (title, cls) = TibiaWindow.GetWindowInfo(fgHwnd);
+        return TibiaWindow.LooksLikeTibiantisWindow(title, cls);
     }
 
     public event Action<VitalsSnapshot>? VitalsUpdated;
@@ -149,6 +170,8 @@ public sealed class MonitorEngine : IDisposable
             _candidateGoldHits = 0;
             _candidateGold = null;
             _lastGoldTotal = null;
+            _lastPlatCount = null;
+            Volatile.Write(ref _lastObservedGoldGpBoxed, null);
         }
     }
 
@@ -213,7 +236,7 @@ public sealed class MonitorEngine : IDisposable
                 {
                     var win = EnsureWindowAttached();
                     IntPtr fg = NativeWin32.GetForegroundWindow();
-                    bool gameFocused = win is { Exists: true } && fg == win.Handle;
+                    bool gameFocused = IsForegroundWindowGame(fg);
 
                     // Drain move key state; reset anti-idle timer only if Tibiantis is focused
                     if (PollMovementKeyPressed() && gameFocused)
@@ -255,16 +278,14 @@ public sealed class MonitorEngine : IDisposable
                             UpdateTrainingMonitors(frame, cfg, now, hpPct, hpNum, manaPct, manaNum);
                             CheckVitalAlerts(cfg, hpPct, manaNum);
 
-                            bool isTrainingMode = cfg.OverlayMode.Equals("training", StringComparison.OrdinalIgnoreCase);
-
-                            // 1) Automatic Gold Backpack scanner (~2 Hz)
-                            if (!isTrainingMode && cfg.GoldBackpackRegion is { IsValid: true } goldRegion &&
+                            // 1) Automatic Gold / Platinum Backpack scanner (~2 Hz)
+                            if (cfg.GoldBackpackRegion is { IsValid: true } goldRegion &&
                                 (now - lastGoldScan).TotalMilliseconds >= 500)
                             {
                                 lastGoldScan = now;
                                 var goldRes = BackpackGoldReader.ScanGold(frame, goldRegion);
                                 if (goldRes is not null)
-                                    HandleGoldReading(goldRes.TotalGoldGp);
+                                    HandleGoldReading(goldRes);
                             }
 
                             // 2) Automatic Center-Screen Viewport Look scanner ("You see..." in bright green #00F000)
@@ -479,15 +500,19 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
-    private void HandleGoldReading(int currentGold)
+    private void HandleGoldReading(GoldScanResult reading)
     {
+        int currentTotalGp = reading.TotalGp;
+        int currentPlat = reading.PlatinumCoins;
         int deltaGp = 0;
+        int deltaPlat = 0;
 
         lock (_goldSync)
         {
-            if (_candidateGold != currentGold)
+            Volatile.Write(ref _lastObservedGoldGpBoxed, new IntBox(currentTotalGp));
+            if (_candidateGold != currentTotalGp)
             {
-                _candidateGold = currentGold;
+                _candidateGold = currentTotalGp;
                 _candidateGoldHits = 1;
                 return;
             }
@@ -497,29 +522,40 @@ public sealed class MonitorEngine : IDisposable
 
             if (!_lastGoldTotal.HasValue)
             {
-                _lastGoldTotal = currentGold;
+                _lastGoldTotal = currentTotalGp;
+                _lastPlatCount = currentPlat;
                 return;
             }
 
             int prev = _lastGoldTotal.Value;
-            if (currentGold == prev)
+            if (currentTotalGp == prev)
+            {
+                _lastPlatCount = currentPlat;
                 return;
+            }
 
-            int diff = currentGold - prev;
-            if (diff is > 0 and <= 500)
+            int diff = currentTotalGp - prev;
+            if (diff is > 0 and <= 2500)
             {
                 deltaGp = diff;
-                _lastGoldTotal = currentGold;
+                if (_lastPlatCount.HasValue && currentPlat > _lastPlatCount.Value)
+                    deltaPlat = currentPlat - _lastPlatCount.Value;
+                _lastGoldTotal = currentTotalGp;
+                _lastPlatCount = currentPlat;
             }
             else if (diff < 0 && _candidateGoldHits >= 4)
             {
-                _lastGoldTotal = currentGold;
+                _lastGoldTotal = currentTotalGp;
+                _lastPlatCount = currentPlat;
             }
         }
 
         if (deltaGp > 0)
         {
-            Session.RecordLootItem("gold coin", deltaGp, 1, "Backpack");
+            if (deltaPlat > 0 && deltaGp == deltaPlat * 100)
+                Session.RecordLootItem("platinum coin", deltaPlat, 100, "Backpack");
+            else
+                Session.RecordLootItem("gold coin", deltaGp, 1, "Backpack");
             SessionUpdated?.Invoke();
         }
     }

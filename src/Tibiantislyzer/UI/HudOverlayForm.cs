@@ -38,9 +38,22 @@ public sealed class HudOverlayForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= NativeWin32.WS_EX_NOACTIVATE | NativeWin32.WS_EX_TOOLWINDOW | NativeWin32.WS_EX_LAYERED;
+            cp.ExStyle |= NativeWin32.WS_EX_TOPMOST
+                        | NativeWin32.WS_EX_NOACTIVATE
+                        | NativeWin32.WS_EX_TOOLWINDOW
+                        | NativeWin32.WS_EX_LAYERED;
             return cp;
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == NativeWin32.WM_MOUSEACTIVATE)
+        {
+            m.Result = (IntPtr)NativeWin32.MA_NOACTIVATE;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     public HudOverlayForm(ConfigService configService, Tibia74Database db)
@@ -80,6 +93,7 @@ public sealed class HudOverlayForm : Form
                 _configService.Config.OverlayX = Left;
                 _configService.Config.OverlayY = Top;
                 _configService.Save();
+                EnsureTopMost();
             }
         };
         MouseDoubleClick += (_, e) =>
@@ -93,6 +107,41 @@ public sealed class HudOverlayForm : Form
     {
         base.OnHandleCreated(e);
         SetClickThrough(_configService.Config.OverlayClickThrough);
+        EnsureTopMost();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible)
+            EnsureTopMost();
+    }
+
+    /// <summary>
+    /// Shows the HUD without stealing focus and forces HWND_TOPMOST Z-order above DX9/OpenGL game windows.
+    /// </summary>
+    public void ShowTopMostNoActivate()
+    {
+        if (IsDisposed) return;
+        if (!Visible)
+            Show();
+        EnsureTopMost();
+    }
+
+    /// <summary>
+    /// Re-asserts HWND_TOPMOST without activating or flickering the overlay.
+    /// Needed because WinForms Show() with ShowWithoutActivation=true skips SetWindowPos(HWND_TOPMOST).
+    /// </summary>
+    public void EnsureTopMost()
+    {
+        if (IsDisposed || !IsHandleCreated || !Visible)
+            return;
+
+        NativeWin32.SetWindowPos(
+            Handle,
+            NativeWin32.HWND_TOPMOST,
+            0, 0, 0, 0,
+            NativeWin32.SWP_NOMOVE | NativeWin32.SWP_NOSIZE | NativeWin32.SWP_NOACTIVATE | NativeWin32.SWP_SHOWWINDOW);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -120,11 +169,17 @@ public sealed class HudOverlayForm : Form
         _clickThrough = enabled;
         if (!IsHandleCreated || IsDisposed) return;
         nint exStyle = NativeWin32.GetWindowLongPtr(Handle, NativeWin32.GWL_EXSTYLE);
+        exStyle |= NativeWin32.WS_EX_TOPMOST | NativeWin32.WS_EX_NOACTIVATE | NativeWin32.WS_EX_TOOLWINDOW | NativeWin32.WS_EX_LAYERED;
         if (enabled)
-            exStyle |= NativeWin32.WS_EX_TRANSPARENT | NativeWin32.WS_EX_LAYERED;
+            exStyle |= NativeWin32.WS_EX_TRANSPARENT;
         else
             exStyle &= ~NativeWin32.WS_EX_TRANSPARENT;
         NativeWin32.SetWindowLongPtr(Handle, NativeWin32.GWL_EXSTYLE, exStyle);
+        NativeWin32.SetWindowPos(
+            Handle,
+            NativeWin32.HWND_TOPMOST,
+            0, 0, 0, 0,
+            NativeWin32.SWP_NOMOVE | NativeWin32.SWP_NOSIZE | NativeWin32.SWP_NOACTIVATE | NativeWin32.SWP_FRAMECHANGED);
         Invalidate();
     }
 

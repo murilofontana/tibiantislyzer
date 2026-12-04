@@ -68,7 +68,6 @@ public sealed class MainForm : Form
     private readonly Dictionary<string, Label> _timerStatusLabels = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _isCalibrating;
-    private bool _lastGameFocused;
     private long _lastRenderedSessionVersion = -1;
 
     public MainForm(ConfigService configService, Tibia74Database db, MonitorEngine engine, string baseDir)
@@ -91,14 +90,18 @@ public sealed class MainForm : Form
         WireEngineEvents();
 
         _uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
-        _uiTimer.Tick += (_, _) => RefreshHuntStats();
+        _uiTimer.Tick += (_, _) =>
+        {
+            RefreshHuntStats();
+            SyncOverlayVisibility();
+        };
         _uiTimer.Start();
 
         if (_configService.Config.OverlayEnabled)
-            _overlay.Show();
+            _overlay.ShowTopMostNoActivate();
 
-        Activated += (_, _) => SyncOverlayVisibility(_lastGameFocused);
-        Deactivate += (_, _) => SyncOverlayVisibility(_lastGameFocused);
+        Activated += (_, _) => SyncOverlayVisibility();
+        Deactivate += (_, _) => SafeUiInvoke(SyncOverlayVisibility);
 
         RefreshCalibrationLabels();
         RefreshWikiLists("");
@@ -172,7 +175,7 @@ public sealed class MainForm : Form
         {
             _configService.Config.OverlayEnabled = !_configService.Config.OverlayEnabled;
             _configService.Save();
-            SyncOverlayVisibility(_lastGameFocused);
+            SyncOverlayVisibility();
         };
 
         rightButtons.Controls.AddRange([_btnOverlayMode, btnToggleOverlay]);
@@ -224,7 +227,7 @@ public sealed class MainForm : Form
         Theme.StyleButton(_btnOverlayMode, training ? Color.FromArgb(38, 128, 86) : Color.FromArgb(140, 102, 26));
     }
 
-    private void SyncOverlayVisibility(bool gameFocused)
+    private void SyncOverlayVisibility()
     {
         if (IsDisposed || _overlay.IsDisposed || _isCalibrating)
             return;
@@ -238,17 +241,31 @@ public sealed class MainForm : Form
 
         if (!cfg.OverlayOnlyWhenGameFocused)
         {
-            if (!_overlay.Visible) _overlay.Show();
+            _overlay.ShowTopMostNoActivate();
             return;
         }
 
         IntPtr fg = NativeWin32.GetForegroundWindow();
-        bool appFocused = (IsHandleCreated && fg == Handle) || (_overlay.IsHandleCreated && fg == _overlay.Handle);
+        bool appFocused = false;
+        if (fg != IntPtr.Zero)
+        {
+            if ((IsHandleCreated && fg == Handle) || (_overlay.IsHandleCreated && fg == _overlay.Handle))
+            {
+                appFocused = true;
+            }
+            else
+            {
+                NativeWin32.GetWindowThreadProcessId(fg, out uint fgPid);
+                appFocused = fgPid != 0 && fgPid == (uint)Environment.ProcessId;
+            }
+        }
+
+        bool gameFocused = _engine.IsForegroundWindowGame(fg);
         bool shouldShow = gameFocused || appFocused;
 
-        if (shouldShow && !_overlay.Visible)
-            _overlay.Show();
-        else if (!shouldShow && _overlay.Visible)
+        if (shouldShow)
+            _overlay.ShowTopMostNoActivate();
+        else if (_overlay.Visible)
             _overlay.Hide();
     }
 
@@ -1136,7 +1153,7 @@ public sealed class MainForm : Form
         {
             cfg.OverlayOnlyWhenGameFocused = chkOverlayOnlyGame.Checked;
             _configService.Save();
-            SyncOverlayVisibility(_lastGameFocused);
+            SyncOverlayVisibility();
         };
 
         var chkOverlayCompact = new CheckBox { Text = "Overlay Modo Compacto (ocultar listas de kills/loots)", Checked = cfg.OverlayCompactMode, AutoSize = true, ForeColor = Theme.TextPrimary };
@@ -1214,7 +1231,7 @@ public sealed class MainForm : Form
             _isCalibrating = false;
             Show();
             Activate();
-            SyncOverlayVisibility(_lastGameFocused);
+            SyncOverlayVisibility();
         }
     }
 
@@ -1384,9 +1401,20 @@ public sealed class MainForm : Form
         RefreshCalibrationLabels();
 
         if (testRes is not null)
-            MessageBox.Show($"Backpack de Gold calibrada!\nDetectado agora: {testRes.TotalGoldGp:N0} gp em {testRes.GoldSlotsFound} slot(s).\nTodo ouro novo que entrar nesses slots será somado automaticamente.", "Calibração Gold BP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        {
+            string details = testRes.PlatinumCoins > 0
+                ? $"{testRes.TotalGp:N0} gp ({testRes.GoldCoins:N0} gold em {testRes.GoldSlotsFound} slot(s) + {testRes.PlatinumCoins:N0} platinum em {testRes.PlatinumSlotsFound} slot(s))"
+                : $"{testRes.TotalGp:N0} gp em {testRes.GoldSlotsFound} slot(s) de ouro";
+            MessageBox.Show(
+                $"Backpack de Gold calibrada!\nSlots de container detectados: {testRes.ContainerSlotsDetected}\nDetectado agora: {details}.\nTodo ouro novo que entrar nesses slots será somado automaticamente.",
+                "Calibração Gold BP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
         else
-            MessageBox.Show("Área salva, mas não encontrei slots 32x32 agora. Confira se a Backpack está aberta dentro do retângulo selecionado.", "Calibração Gold BP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        {
+            MessageBox.Show(
+                "Área salva, mas não detectei slots da Backpack nem moedas agora. Confira se a Backpack está aberta dentro do retângulo selecionado.",
+                "Calibração Gold BP", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     private void CalibrateSkillBar(string slot, string displayName)
@@ -1492,8 +1520,7 @@ public sealed class MainForm : Form
     {
         _engine.VitalsUpdated += snap => SafeUiInvoke(() =>
         {
-            _lastGameFocused = snap.GameIsFocused;
-            SyncOverlayVisibility(snap.GameIsFocused);
+            SyncOverlayVisibility();
             _overlay.UpdateVitals(snap);
             if (!snap.WindowFound)
                 _lblVitalsStatus.Text = "Janela do Tibiantis não encontrada";
@@ -1504,7 +1531,9 @@ public sealed class MainForm : Form
                 string hp = snap.HpNumber.HasValue ? $"{snap.HpNumber}" : snap.HpPercent.HasValue ? $"{Math.Round(snap.HpPercent.Value)}%" : "--";
                 string mp = snap.ManaNumber.HasValue ? $"{snap.ManaNumber}" : snap.ManaPercent.HasValue ? $"{Math.Round(snap.ManaPercent.Value)}%" : "--";
                 string exp = snap.CurrentExp.HasValue ? $"   |   XP: {snap.CurrentExp.Value:N0}" : "";
-                _lblVitalsStatus.Text = $"Conectado ✓   HP: {hp}   |   MP: {mp}{exp}";
+                int? bpGp = _engine.CurrentBackpackGoldGp;
+                string bp = bpGp.HasValue ? $"   |   BP: {bpGp.Value:N0} gp" : "";
+                _lblVitalsStatus.Text = $"Conectado ✓   HP: {hp}   |   MP: {mp}{exp}{bp}";
             }
         });
 

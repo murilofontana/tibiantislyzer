@@ -29,9 +29,22 @@ public sealed class PopupNotificationForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= NativeWin32.WS_EX_NOACTIVATE | NativeWin32.WS_EX_TOOLWINDOW | NativeWin32.WS_EX_LAYERED;
+            cp.ExStyle |= NativeWin32.WS_EX_TOPMOST
+                        | NativeWin32.WS_EX_NOACTIVATE
+                        | NativeWin32.WS_EX_TOOLWINDOW
+                        | NativeWin32.WS_EX_LAYERED;
             return cp;
         }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == NativeWin32.WM_MOUSEACTIVATE)
+        {
+            m.Result = (IntPtr)NativeWin32.MA_NOACTIVATE;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     private PopupNotificationForm(string badge, string title, string subtitle, Color accentColor, int durationMs)
@@ -104,6 +117,14 @@ public sealed class PopupNotificationForm : Form
         ActivePopups.Add(popup);
         ReflowActivePopups();
         popup.Show();
+        if (popup.IsHandleCreated && !popup.IsDisposed)
+        {
+            NativeWin32.SetWindowPos(
+                popup.Handle,
+                NativeWin32.HWND_TOPMOST,
+                0, 0, 0, 0,
+                NativeWin32.SWP_NOMOVE | NativeWin32.SWP_NOSIZE | NativeWin32.SWP_NOACTIVATE | NativeWin32.SWP_SHOWWINDOW);
+        }
     }
 
     public static void CloseAll()

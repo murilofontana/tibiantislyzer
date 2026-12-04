@@ -87,12 +87,34 @@ public sealed class TibiaWindow
     private byte[]? _reusableBuffer;
 
     public IntPtr Handle { get; private set; }
+    public uint ProcessId { get; private set; }
     public string CaptureMode { get; set; }
 
     public TibiaWindow(IntPtr handle, string captureMode = "window")
     {
         Handle = handle;
         CaptureMode = captureMode;
+        uint pid = 0;
+        if (handle != IntPtr.Zero)
+            NativeWin32.GetWindowThreadProcessId(handle, out pid);
+        ProcessId = pid;
+    }
+
+    public bool IsForegroundOrSameProcess(IntPtr fgHwnd)
+    {
+        if (fgHwnd == IntPtr.Zero || !Exists)
+            return false;
+        if (fgHwnd == Handle)
+            return true;
+        if (NativeWin32.GetAncestor(fgHwnd, NativeWin32.GA_ROOT) == Handle)
+            return true;
+        if (ProcessId != 0)
+        {
+            NativeWin32.GetWindowThreadProcessId(fgHwnd, out uint fgPid);
+            if (fgPid == ProcessId)
+                return true;
+        }
+        return false;
     }
 
     public bool Exists => Handle != IntPtr.Zero && NativeWin32.IsWindow(Handle);
@@ -116,24 +138,51 @@ public sealed class TibiaWindow
 
     public static IntPtr FindWindow(string className, string title)
     {
-        var matches = new List<(IntPtr Hwnd, string Title)>();
+        var exactClassMatches = new List<(IntPtr Hwnd, string Title)>();
+        var fallbackMatches = new List<(IntPtr Hwnd, string Title, string ClassName)>();
+
         NativeWin32.EnumWindows((hwnd, _) =>
         {
             if (NativeWin32.IsWindowVisible(hwnd))
             {
                 var (t, c) = GetWindowInfo(hwnd);
                 if (string.Equals(c, className, StringComparison.Ordinal))
-                    matches.Add((hwnd, t));
+                {
+                    exactClassMatches.Add((hwnd, t));
+                }
+                else if (LooksLikeTibiantisWindow(t, c))
+                {
+                    fallbackMatches.Add((hwnd, t, c));
+                }
             }
             return true;
         }, IntPtr.Zero);
 
-        foreach (var (hwnd, t) in matches)
+        foreach (var (hwnd, t) in exactClassMatches)
         {
             if (string.Equals(t, title, StringComparison.Ordinal))
                 return hwnd;
         }
-        return matches.Count == 1 ? matches[0].Hwnd : IntPtr.Zero;
+        if (exactClassMatches.Count == 1)
+            return exactClassMatches[0].Hwnd;
+
+        foreach (var (hwnd, t, _) in fallbackMatches)
+        {
+            if (string.Equals(t.Trim(), title.Trim(), StringComparison.OrdinalIgnoreCase))
+                return hwnd;
+        }
+        return fallbackMatches.Count == 1 ? fallbackMatches[0].Hwnd : IntPtr.Zero;
+    }
+
+    public static bool LooksLikeTibiantisWindow(string title, string className)
+    {
+        string trimmedTitle = title.Trim();
+        if (trimmedTitle.Contains("Tibiantislyzer", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return className.StartsWith("Tibiantis", StringComparison.OrdinalIgnoreCase)
+            || trimmedTitle.Equals("Tibiantis", StringComparison.OrdinalIgnoreCase)
+            || trimmedTitle.StartsWith("Tibiantis ", StringComparison.OrdinalIgnoreCase)
+            || trimmedTitle.StartsWith("Tibiantis -", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
